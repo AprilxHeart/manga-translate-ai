@@ -1,0 +1,26 @@
+# Scraping
+playwright>=1.44.0
+playwright-stealth>=1.0.6
+aiohttp>=3.9.0
+aiofiles>=23.2.1
+python-slugify>=8.0.4
+
+# Image processing
+opencv-python>=4.9.0
+Pillow>=10.3.0
+numpy>=1.26.0
+
+# OCR
+paddlepaddle>=2.6.0        # CPU; use paddlepaddle-gpu for GPU
+paddleocr>=2.7.3
+
+# Translation
+argostranslate>=1.9.6
+
+# Optional LLM backends (uncomment if needed)
+# openai>=1.30.0
+# anthropic>=0.28.0
+
+# Utilities
+python-dotenv>=1.0.1
+tqdm>=4.66.0

@@ -1,0 +1,36 @@
+# Environment / secrets
+.env
+*.env
+
+# Downloaded manga content
+downloads/
+
+# Font files (large binaries)
+font/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Test/temp files
+_test_ocr.py
+test_*.jpg
+test_*.png
+manga.py
+translate.py
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
