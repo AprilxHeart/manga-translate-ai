@@ -1,6 +1,6 @@
 """
 OCR Engine — PaddleOCR wrapper.
-Singleton pattern: model loaded once per process.
+Singleton pattern: model loaded once per language.
 Returns list of {"text", "box": [x,y,w,h], "confidence"} per image.
 
 Supports both PaddleOCR 2.x and 3.x APIs automatically.
@@ -10,24 +10,28 @@ import numpy as np
 from typing import Optional
 from config import OCR_LANG, OCR_CONFIDENCE_THRESHOLD
 
-_paddle_instance: Optional[object] = None
-_paddle_version: int = 0  # 2 or 3
+# keyed by lang so we can support switching languages
+_paddle_instances: dict[str, object] = {}
+_paddle_version: int = 0
 
 
 def _get_paddle(lang: str = OCR_LANG):
-    global _paddle_instance, _paddle_version
-    if _paddle_instance is None:
-        from paddleocr import PaddleOCR
-        import paddleocr as _poc
-        version_str = getattr(_poc, "__version__", "2.0.0")
-        _paddle_version = int(version_str.split(".")[0])
+    global _paddle_version
+    if lang in _paddle_instances:
+        return _paddle_instances[lang]
 
-        if _paddle_version >= 3:
-            # v3 API: lang param changed, no use_angle_cls
-            _paddle_instance = PaddleOCR(lang=lang)
-        else:
-            _paddle_instance = PaddleOCR(use_angle_cls=True, lang=lang)
-    return _paddle_instance
+    from paddleocr import PaddleOCR
+    import paddleocr as _poc
+    version_str = getattr(_poc, "__version__", "2.0.0")
+    _paddle_version = int(version_str.split(".")[0])
+
+    if _paddle_version >= 3:
+        instance = PaddleOCR(lang=lang)
+    else:
+        instance = PaddleOCR(use_angle_cls=True, lang=lang)
+
+    _paddle_instances[lang] = instance
+    return instance
 
 
 def detect_text(image_path: str, lang: str = OCR_LANG) -> list[dict]:
@@ -46,13 +50,12 @@ def detect_text(image_path: str, lang: str = OCR_LANG) -> list[dict]:
         if not results:
             return detections
         for res in results:
-            # res is a dict-like object with rec_texts, rec_scores, rec_boxes
             rec_texts = res.get("rec_texts", [])
             rec_scores = res.get("rec_scores", [])
-            rec_boxes = res.get("rec_boxes", [])  # shape: (N, 4, 2) quads
+            rec_boxes = res.get("rec_boxes", [])
+            rec_polys = res.get("rec_polys", rec_boxes)
 
-            rec_polys = res.get("rec_polys", rec_boxes)  # prefer polys (N,4,2)
-        for text, confidence, quad in zip(rec_texts, rec_scores, rec_polys):
+            for text, confidence, quad in zip(rec_texts, rec_scores, rec_polys):
                 if confidence < OCR_CONFIDENCE_THRESHOLD:
                     continue
                 if not text.strip():

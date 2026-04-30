@@ -1,12 +1,19 @@
 """
 Typesetter — renders translated Thai text inside detected bubble regions.
-Auto-wraps, auto-shrinks font, centers horizontally and vertically.
+Auto-wraps (supports Thai via character-level wrap), auto-shrinks font,
+centers horizontally and vertically, draws white background behind text
+and optional outline for readability.
 """
 from __future__ import annotations
 from PIL import Image, ImageDraw, ImageFont
 from config import FONT_PATH, FALLBACK_FONTS, FONT_SIZE_DEFAULT, FONT_SIZE_MIN, LINE_SPACING
 
 _font_cache: dict[int, ImageFont.FreeTypeFont] = {}
+
+# Thai character classes for line-break rules
+_THAI_LEADING = set("กขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ"
+                     "เแโใไ")
+_THAI_FOLLOWING = set("ะาำิีึืุูัํ็่้๊๋์ฺ")  # vowels/tonemarks that must stay with prev char
 
 
 def load_font(size: int = FONT_SIZE_DEFAULT) -> ImageFont.FreeTypeFont:
@@ -30,8 +37,58 @@ def _text_size(text: str, font: ImageFont.FreeTypeFont) -> tuple[int, int]:
     return bbox[2] - bbox[0], bbox[3] - bbox[1]
 
 
+def _is_thai(ch: str) -> bool:
+    return "\u0e00" <= ch <= "\u0e7f"
+
+
 def _wrap(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
-    """Word-wrap text to fit within max_width pixels."""
+    """
+    Word-wrap text to fit within max_width pixels.
+    Uses space-based splitting for Latin text and character-level
+    splitting for Thai (respecting vowel/tonemark clusters).
+    """
+    # If it fits in one line, done
+    if _text_size(text, font)[0] <= max_width:
+        return [text]
+
+    has_thai = any(_is_thai(ch) for ch in text)
+
+    if not has_thai:
+        # Latin: space-based wrap
+        return _wrap_by_words(text, font, max_width)
+
+    # Thai-aware character-level wrap
+    lines: list[str] = []
+    current = ""
+
+    i = 0
+    while i < len(text):
+        ch = text[i]
+
+        # grab the full cluster: base char + all following vowels/tonemarks
+        cluster = ch
+        j = i + 1
+        while j < len(text) and text[j] in _THAI_FOLLOWING:
+            cluster += text[j]
+            j += 1
+
+        test = current + cluster
+        if _text_size(test, font)[0] <= max_width:
+            current = test
+        else:
+            if current:
+                lines.append(current)
+            current = cluster
+
+        i = j
+
+    if current:
+        lines.append(current)
+
+    return lines or [text]
+
+
+def _wrap_by_words(text: str, font: ImageFont.FreeTypeFont, max_width: int) -> list[str]:
     words = text.split()
     lines: list[str] = []
     current = ""
@@ -65,11 +122,11 @@ def render_bubble(
 ) -> Image.Image:
     """
     Draw translated text centered inside the bubble box.
-    Shrinks font until text fits. Does NOT redraw the bubble background —
-    inpainting should have already cleared the original text.
+    Draws a semi-transparent white background behind text for readability,
+    then renders text with a thin white outline + black fill.
 
     Args:
-        img_pil:   PIL image to draw on (modified in-place copy)
+        img_pil:   PIL image to draw on (returns a new copy)
         box:       [x, y, w, h] of the bubble region
         text:      translated text to render
         font_size: starting font size
@@ -81,7 +138,7 @@ def render_bubble(
     draw = ImageDraw.Draw(img)
 
     x, y, w, h = box
-    pad = max(8, int(min(w, h) * 0.08))
+    pad = max(6, int(min(w, h) * 0.06))
     tx, ty = x + pad, y + pad
     tw, th = w - pad * 2, h - pad * 2
 
@@ -97,12 +154,29 @@ def render_bubble(
         font = load_font(size)
         lines, line_h, total_h = _layout(text, font, tw)
 
-    # vertical center
-    text_y = ty + (th - total_h) // 2
+    # Draw white background behind text area for readability
+    text_y_start = ty + (th - total_h) // 2
+    bg_pad = 3
+    bg_y1 = max(y, text_y_start - bg_pad)
+    bg_y2 = min(y + h, text_y_start + total_h + bg_pad)
+    draw.rectangle([tx - bg_pad, bg_y1, tx + tw + bg_pad, bg_y2], fill="white")
+
+    # Render text with outline for readability on any background
+    text_y = text_y_start
+    outline_width = max(1, size // 14)
 
     for line in lines:
         line_w, _ = _text_size(line, font)
         text_x = tx + (tw - line_w) // 2
+
+        # white outline
+        for dx in range(-outline_width, outline_width + 1):
+            for dy in range(-outline_width, outline_width + 1):
+                if dx == 0 and dy == 0:
+                    continue
+                draw.text((text_x + dx, text_y + dy), line, font=font, fill="white")
+
+        # black fill
         draw.text((text_x, text_y), line, font=font, fill="black")
         text_y += line_h
 

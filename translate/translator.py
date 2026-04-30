@@ -1,10 +1,11 @@
 """
 Translator — supports argostranslate (free/offline), OpenAI, and Anthropic.
 Default backend: argos (en→th, no API key needed).
-Caches results in memory to avoid duplicate work.
+Caches results in memory. Retries on failure. Chunks large batches.
 """
 from __future__ import annotations
 import json
+import time
 from config import (
     TRANSLATOR_BACKEND,
     ARGOS_FROM_LANG, ARGOS_TO_LANG,
@@ -14,6 +15,10 @@ from config import (
 
 _cache: dict[str, str] = {}
 _argos_translate_fn = None  # lazy-loaded
+
+MAX_BATCH_SIZE = 20   # chunk large batches to limit blast radius
+MAX_RETRIES = 3
+RETRY_DELAY = 2.0     # seconds, doubles each attempt
 
 
 # ── Argos (free, offline) ─────────────────────────────────────────────────────
@@ -80,10 +85,14 @@ def _openai_translate_batch(texts: list[str]) -> list[str]:
         ],
         temperature=0.3,
     )
-    result = json.loads(response.choices[0].message.content.strip())
+    raw = response.choices[0].message.content.strip()
+    # Handle markdown-wrapped JSON (```json ... ```)
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    result = json.loads(raw)
     if isinstance(result, list) and len(result) == len(texts):
         return result
-    raise ValueError(f"Unexpected OpenAI response: {result}")
+    raise ValueError(f"Unexpected OpenAI response length: got {len(result)}, expected {len(texts)}")
 
 
 # ── Anthropic ─────────────────────────────────────────────────────────────────
@@ -97,17 +106,47 @@ def _claude_translate_batch(texts: list[str]) -> list[str]:
         system=_BATCH_SYSTEM,
         messages=[{"role": "user", "content": json.dumps(texts, ensure_ascii=False)}],
     )
-    result = json.loads(message.content[0].text.strip())
+    raw = message.content[0].text.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    result = json.loads(raw)
     if isinstance(result, list) and len(result) == len(texts):
         return result
-    raise ValueError(f"Unexpected Claude response: {result}")
+    raise ValueError(f"Unexpected Claude response length: got {len(result)}, expected {len(texts)}")
+
+
+# ── Internal helpers ──────────────────────────────────────────────────────────
+
+def _call_with_retry(fn, texts: list[str]) -> list[str]:
+    """Call a translation function with exponential backoff retry."""
+    last_error = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            return fn(texts)
+        except Exception as e:
+            last_error = e
+            if attempt < MAX_RETRIES:
+                wait = RETRY_DELAY * (2 ** (attempt - 1))
+                print(f"  [translator] Attempt {attempt}/{MAX_RETRIES} failed: {e} — retrying in {wait:.1f}s")
+                time.sleep(wait)
+    raise last_error  # type: ignore[misc]
+
+
+def _get_backend_fn(backend: str):
+    if backend == "claude":
+        return _claude_translate_batch
+    elif backend == "openai":
+        return _openai_translate_batch
+    else:
+        return _argos_translate_batch
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
 def translate_batch(texts: list[str], backend: str = TRANSLATOR_BACKEND) -> list[str]:
     """
-    Translate a list of strings. Cached. Falls back to original on error.
+    Translate a list of strings. Cached. Chunked. Retried.
+    Falls back to original text on persistent failure.
     backend: "argos" | "openai" | "claude"
     """
     results = [""] * len(texts)
@@ -121,22 +160,25 @@ def translate_batch(texts: list[str], backend: str = TRANSLATOR_BACKEND) -> list
             uncached_idx.append(i)
             uncached_txt.append(t)
 
-    if uncached_txt:
-        try:
-            if backend == "claude":
-                translated = _claude_translate_batch(uncached_txt)
-            elif backend == "openai":
-                translated = _openai_translate_batch(uncached_txt)
-            else:
-                translated = _argos_translate_batch(uncached_txt)
+    if not uncached_txt:
+        return results
 
-            for idx, orig, trans in zip(uncached_idx, uncached_txt, translated):
+    fn = _get_backend_fn(backend)
+
+    # Process in chunks to limit blast radius on failure
+    for chunk_start in range(0, len(uncached_txt), MAX_BATCH_SIZE):
+        chunk_end = min(chunk_start + MAX_BATCH_SIZE, len(uncached_txt))
+        chunk_texts = uncached_txt[chunk_start:chunk_end]
+        chunk_indices = uncached_idx[chunk_start:chunk_end]
+
+        try:
+            translated = _call_with_retry(fn, chunk_texts)
+            for idx, orig, trans in zip(chunk_indices, chunk_texts, translated):
                 _cache[orig] = trans
                 results[idx] = trans
-
         except Exception as e:
-            print(f"  [translator] Error ({backend}): {e} — keeping original")
-            for idx, orig in zip(uncached_idx, uncached_txt):
+            print(f"  [translator] Chunk failed after {MAX_RETRIES} retries ({backend}): {e} — keeping original")
+            for idx, orig in zip(chunk_indices, chunk_texts):
                 results[idx] = orig
 
     return results

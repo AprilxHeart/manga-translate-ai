@@ -19,7 +19,7 @@ OCR_LANG = "en"            # "en" or "japan"
 OCR_CONFIDENCE_THRESHOLD = 0.5
 
 # --- Inpainting ---
-INPAINT_DILATE_PX = 5      # expand text mask before inpainting
+INPAINT_DILATE_PX = 3      # expand text mask before inpainting
 INPAINT_RADIUS = 3         # cv2.inpaint radius
 
 # --- Translation ---
@@ -43,4 +43,4 @@ SCRAPER_RETRY_ATTEMPTS = 3
 SCRAPER_RETRY_DELAY = 1.5      # seconds (base, exponential)
 
 # --- Bubble grouping ---
-BUBBLE_GROUP_DISTANCE = 40     # px — max gap to merge text boxes into one bubble
+BUBBLE_GROUP_DISTANCE = 20     # px — max gap to merge text boxes into one bubble
